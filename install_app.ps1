@@ -95,7 +95,16 @@ public class WinScriptApp : INotifyPropertyChanged {
 	private string status = "";
 	public string Status {
 		get { return status; }
-		set { status = value; Raise("Status"); }
+		set { status = value ?? ""; Raise("Status"); Raise("Tone"); }
+	}
+	// Picks the status colour: good (green), busy, bad (accent) or plain.
+	public string Tone {
+		get {
+			if (status == "installed" || status.StartsWith("done") || status == "already installed" || status == "up to date") return "good";
+			if (status == "installing...") return "busy";
+			if (status.StartsWith("failed")) return "bad";
+			return "";
+		}
 	}
 }
 '@
@@ -205,17 +214,304 @@ function Start-Worker([string]$mode, $jobs) {
 	$script:handle = $ps.BeginInvoke()
 }
 
+# --- Theme: Ritmo's colours, light or dark like Windows' app setting ----------------------------
+$isDark = $false
+try {
+	$isDark = (Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme) -eq 0
+} catch { }
+
+# name = light, dark (the same values as Ritmo's Theme in Helpers.swift)
+$palette = @{
+	Bg = '#FAF7F2', '#191714'
+	Panel = '#F1EBE1', '#24211C'
+	Ink = '#2A2420', '#EEE7DC'
+	Mute = '#786B60', '#A89E91'
+	Line = '#E0D6C7', '#3A342C'
+	Accent = '#A2432B', '#E48D6F'
+	OnAccent = '#FFFFFF', '#191714'
+	Green = '#53703F', '#A3C784'
+}
+$colors = @{}
+foreach ($key in $palette.Keys) { $colors[$key] = $palette[$key][[int]$isDark] }
+
+# Brushes and control styles shared by both windows. Windows' own button, checkbox and
+# scrollbar looks ignore colours, so these replace them.
+$themeXaml = @'
+<SolidColorBrush x:Key="Bg" Color="%Bg%"/>
+<SolidColorBrush x:Key="Panel" Color="%Panel%"/>
+<SolidColorBrush x:Key="Ink" Color="%Ink%"/>
+<SolidColorBrush x:Key="Mute" Color="%Mute%"/>
+<SolidColorBrush x:Key="Line" Color="%Line%"/>
+<SolidColorBrush x:Key="Accent" Color="%Accent%"/>
+<SolidColorBrush x:Key="OnAccent" Color="%OnAccent%"/>
+<SolidColorBrush x:Key="Green" Color="%Green%"/>
+<SolidColorBrush x:Key="{x:Static SystemColors.ControlBrushKey}" Color="%Panel%"/>
+
+<Style TargetType="Button">
+  <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+  <Setter Property="Background" Value="{StaticResource Panel}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+  <Setter Property="Padding" Value="12,5"/>
+  <Setter Property="Margin" Value="6,0,0,0"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="Button">
+        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="1" CornerRadius="5" Padding="{TemplateBinding Padding}">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+          </Trigger>
+          <Trigger Property="IsPressed" Value="True">
+            <Setter TargetName="Bd" Property="Opacity" Value="0.8"/>
+          </Trigger>
+          <Trigger Property="IsEnabled" Value="False">
+            <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
+
+<Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+  <Setter Property="Background" Value="{StaticResource Accent}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
+  <Setter Property="Foreground" Value="{StaticResource OnAccent}"/>
+  <Style.Triggers>
+    <Trigger Property="IsMouseOver" Value="True">
+      <Setter Property="Opacity" Value="0.9"/>
+    </Trigger>
+  </Style.Triggers>
+</Style>
+
+<Style TargetType="CheckBox">
+  <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="CheckBox">
+        <Grid Background="Transparent">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <Border x:Name="Box" Width="16" Height="16" CornerRadius="4" BorderThickness="1.5"
+                  BorderBrush="{StaticResource Mute}" Background="{StaticResource Bg}" VerticalAlignment="Center">
+            <Path x:Name="Mark" Data="M2.5,6.5 L5.5,9.5 L10.5,3.5" Stroke="{StaticResource OnAccent}"
+                  StrokeThickness="2" Visibility="Collapsed"/>
+          </Border>
+          <ContentPresenter Grid.Column="1" Margin="7,0,0,0" VerticalAlignment="Center"/>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
+          </Trigger>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="Box" Property="Background" Value="{StaticResource Accent}"/>
+            <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
+            <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <Trigger Property="IsEnabled" Value="False">
+            <Setter Property="Opacity" Value="0.45"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
+
+<Style TargetType="TextBox">
+  <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+  <Setter Property="Background" Value="{StaticResource Panel}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="CaretBrush" Value="{StaticResource Ink}"/>
+  <Setter Property="SelectionBrush" Value="{StaticResource Accent}"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="TextBox">
+        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5">
+          <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Margin="{TemplateBinding Padding}"
+                        VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocused" Value="True">
+            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
+
+<Style x:Key="ScrollThumb" TargetType="Thumb">
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="Thumb">
+        <Border Background="{StaticResource Mute}" Opacity="0.5" CornerRadius="3"/>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
+
+<Style TargetType="ScrollBar">
+  <Setter Property="Width" Value="10"/>
+  <Setter Property="MinWidth" Value="10"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="ScrollBar">
+        <Grid Background="Transparent">
+          <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
+            <Track.Thumb>
+              <Thumb Style="{StaticResource ScrollThumb}" Margin="2"/>
+            </Track.Thumb>
+          </Track>
+        </Grid>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+  <Style.Triggers>
+    <Trigger Property="Orientation" Value="Horizontal">
+      <Setter Property="Width" Value="Auto"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="Height" Value="10"/>
+      <Setter Property="MinHeight" Value="10"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Grid Background="Transparent">
+              <Track x:Name="PART_Track" Orientation="Horizontal">
+                <Track.Thumb>
+                  <Thumb Style="{StaticResource ScrollThumb}" Margin="2"/>
+                </Track.Thumb>
+              </Track>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Trigger>
+  </Style.Triggers>
+</Style>
+
+<Style TargetType="ProgressBar">
+  <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+  <Setter Property="Background" Value="{StaticResource Line}"/>
+  <Setter Property="BorderThickness" Value="0"/>
+</Style>
+
+<Style TargetType="ToolTip">
+  <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+  <Setter Property="Background" Value="{StaticResource Panel}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+</Style>
+
+<Style TargetType="ComboBoxItem">
+  <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="ComboBoxItem">
+        <Border x:Name="Bd" Padding="8,4" Background="Transparent">
+          <ContentPresenter/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsHighlighted" Value="True">
+            <Setter TargetName="Bd" Property="Background" Value="{StaticResource Line}"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
+
+<Style TargetType="ComboBox">
+  <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="ComboBox">
+        <Grid>
+          <Border x:Name="Bd" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}"
+                  BorderThickness="1" CornerRadius="5"/>
+          <ToggleButton Focusable="False" HorizontalAlignment="Right" Width="28" Cursor="Hand"
+                        IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+            <ToggleButton.Template>
+              <ControlTemplate TargetType="ToggleButton">
+                <Border Background="Transparent">
+                  <Path Data="M0,0 L4,4 L8,0" Stroke="{StaticResource Mute}" StrokeThickness="1.5"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+              </ControlTemplate>
+            </ToggleButton.Template>
+          </ToggleButton>
+          <TextBox x:Name="PART_EditableTextBox" Margin="0,0,28,0" Background="Transparent" BorderThickness="0"
+                   Padding="{TemplateBinding Padding}" VerticalContentAlignment="Center"/>
+          <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
+                 IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}}">
+            <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                    MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="240">
+              <ScrollViewer>
+                <ItemsPresenter/>
+              </ScrollViewer>
+            </Border>
+          </Popup>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocusWithin" Value="True">
+            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
+'@
+
+function ConvertTo-ThemedXaml([string]$text) {
+	$text = $text.Replace('<!--THEME-->', $themeXaml)
+	foreach ($key in $colors.Keys) { $text = $text.Replace("%$key%", $colors[$key]) }
+	[xml]$text
+}
+
+# Dark title bar (Windows 10 and 11) and a title bar in the window's own colour (Windows 11).
+if (-not ('WinScriptDwm' -as [type])) {
+	Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WinScriptDwm {
+	[DllImport("dwmapi.dll")]
+	public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+}
+'@
+}
+
+function ConvertTo-ColorRef([string]$hex) {
+	$color = [Windows.Media.ColorConverter]::ConvertFromString($hex)
+	[int]$color.R -bor ([int]$color.G -shl 8) -bor ([int]$color.B -shl 16)
+}
+
+function Set-TitleBar($win) {
+	$handle = (New-Object Windows.Interop.WindowInteropHelper $win).Handle
+	$dark = [int]$isDark
+	$caption = ConvertTo-ColorRef $colors.Bg
+	$text = ConvertTo-ColorRef $colors.Ink
+	[void][WinScriptDwm]::DwmSetWindowAttribute($handle, 20, [ref]$dark, 4)
+	[void][WinScriptDwm]::DwmSetWindowAttribute($handle, 35, [ref]$caption, 4)
+	[void][WinScriptDwm]::DwmSetWindowAttribute($handle, 36, [ref]$text, 4)
+}
+
 # --- Window ----------------------------------------------------------------------------------------
-[xml]$xaml = @'
+$xamlText = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="win-script" Width="1100" Height="780" MinWidth="760" MinHeight="520"
-        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13" Background="#F6F5F1">
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13"
+        Background="{DynamicResource Bg}" Foreground="{DynamicResource Ink}">
   <Window.Resources>
-    <Style TargetType="Button">
-      <Setter Property="Padding" Value="12,5"/>
-      <Setter Property="Margin" Value="6,0,0,0"/>
-    </Style>
+    <!--THEME-->
   </Window.Resources>
   <Grid Margin="16">
     <Grid.RowDefinitions>
@@ -239,7 +535,7 @@ function Start-Worker([string]$mode, $jobs) {
       <TextBox Name="Search" Padding="4" VerticalContentAlignment="Center" Margin="0,0,6,0"/>
     </DockPanel>
 
-    <Border Grid.Row="1" BorderBrush="#D8D6CF" BorderThickness="1" Background="White" CornerRadius="4">
+    <Border Grid.Row="1" BorderBrush="{StaticResource Line}" BorderThickness="1" Background="{StaticResource Panel}" CornerRadius="6">
       <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Padding="14,0,14,14">
         <ItemsControl Name="AppList">
           <ItemsControl.GroupStyle>
@@ -265,7 +561,24 @@ function Start-Worker([string]$mode, $jobs) {
                 <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" IsEnabled="{Binding CanSelect}">
                   <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
                 </CheckBox>
-                <TextBlock Text="{Binding Status}" Margin="20,0,0,0" FontSize="11" Foreground="#77756E"/>
+                <TextBlock Text="{Binding Status}" Margin="23,0,0,0" FontSize="11">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="Foreground" Value="{StaticResource Mute}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Tone}" Value="good">
+                          <Setter Property="Foreground" Value="{StaticResource Green}"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Tone}" Value="busy">
+                          <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Tone}" Value="bad">
+                          <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
               </StackPanel>
             </DataTemplate>
           </ItemsControl.ItemTemplate>
@@ -275,22 +588,24 @@ function Start-Worker([string]$mode, $jobs) {
 
     <DockPanel Grid.Row="2" Margin="0,12,0,6">
       <TextBlock Name="StatusText" DockPanel.Dock="Left" Width="360" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-      <ProgressBar Name="Progress" Height="8" VerticalAlignment="Center"/>
+      <ProgressBar Name="Progress" Height="6" VerticalAlignment="Center"/>
     </DockPanel>
 
     <TextBox Grid.Row="3" Name="Log" IsReadOnly="True" FontFamily="Consolas" FontSize="12"
              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
 
     <DockPanel Grid.Row="4" Margin="0,12,0,0">
-      <Button Name="BtnInstall" DockPanel.Dock="Right" Content="Install selected (0)" FontWeight="SemiBold" Padding="18,6"/>
+      <Button Name="BtnInstall" DockPanel.Dock="Right" Content="Install selected (0)" FontWeight="SemiBold" Padding="18,6" Style="{StaticResource Primary}"/>
       <Button Name="BtnUpgrade" DockPanel.Dock="Right" Content="Upgrade all" Padding="18,6"/>
-      <TextBlock Name="Summary" VerticalAlignment="Center" Foreground="#77756E"/>
+      <TextBlock Name="Summary" VerticalAlignment="Center" Foreground="{StaticResource Mute}"/>
     </DockPanel>
   </Grid>
 </Window>
 '@
 
+$xaml = ConvertTo-ThemedXaml $xamlText
 $window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+$window.Add_SourceInitialized({ Set-TitleBar $window })
 $ui = @{}
 foreach ($name in 'BtnAll', 'BtnNone', 'BtnLoad', 'BtnSave', 'BtnAdd', 'BtnRefresh', 'Search', 'AppList',
 	'StatusText', 'Progress', 'Log', 'BtnInstall', 'BtnUpgrade', 'Summary') {
@@ -440,10 +755,15 @@ $timer.Add_Tick({
 })
 
 # --- Add app dialog --------------------------------------------------------------------------------
-[xml]$addXaml = @'
+$addXamlText = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Add app" Width="460" SizeToContent="Height" ResizeMode="NoResize"
-        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" Background="#F6F5F1">
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13"
+        Background="{DynamicResource Bg}" Foreground="{DynamicResource Ink}">
+  <Window.Resources>
+    <!--THEME-->
+  </Window.Resources>
   <StackPanel Margin="16">
     <TextBlock Text="winget ID (for example Mozilla.Firefox, or a Microsoft Store ID like 9NKSQGP7F2NH)" TextWrapping="Wrap" Margin="0,0,0,4"/>
     <DockPanel Margin="0,0,0,12">
@@ -454,9 +774,9 @@ $timer.Add_Tick({
     <TextBox Name="NewName" Padding="4" Margin="0,0,0,12"/>
     <TextBlock Text="Category (pick one or type a new one)" Margin="0,0,0,4"/>
     <ComboBox Name="NewCategory" IsEditable="True" Padding="4" Margin="0,0,0,12"/>
-    <TextBlock Name="AddStatus" TextWrapping="Wrap" Foreground="#77756E" Margin="0,0,0,12"/>
+    <TextBlock Name="AddStatus" TextWrapping="Wrap" Foreground="{StaticResource Mute}" Margin="0,0,0,12"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-      <Button Name="BtnAddOk" Content="Add to list" Padding="14,5" IsDefault="True"/>
+      <Button Name="BtnAddOk" Content="Add to list" Padding="14,5" IsDefault="True" Style="{StaticResource Primary}"/>
       <Button Name="BtnAddCancel" Content="Cancel" Padding="14,5" Margin="6,0,0,0" IsCancel="True"/>
     </StackPanel>
   </StackPanel>
@@ -465,8 +785,10 @@ $timer.Add_Tick({
 
 function Show-AddDialog {
 	# Script-scope variables, so the button handlers below always find them.
+	$addXaml = ConvertTo-ThemedXaml $addXamlText
 	$script:addDialog = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $addXaml))
 	$script:addDialog.Owner = $window
+	$script:addDialog.Add_SourceInitialized({ Set-TitleBar $script:addDialog })
 	$script:newId = $script:addDialog.FindName('NewId')
 	$script:newName = $script:addDialog.FindName('NewName')
 	$script:newCategory = $script:addDialog.FindName('NewCategory')
