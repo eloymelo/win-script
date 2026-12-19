@@ -9,7 +9,11 @@ A small Windows app for setting up a fresh Windows install: pick the apps you wa
 - Installs the ticked apps one by one, with a progress bar and a log of winget's output. The window stays responsive while it works.
 - **Upgrade all** runs `winget upgrade --all` for everything already installed.
 - **Save selection** / **Load selection** keep a set of ticked apps in a `.json` file, for example one set for a gaming PC and another for a work laptop.
-- **Add app** adds a new winget ID to the list. **Look up** checks the ID with winget and fills in the name; the new app is saved to `apps.json`.
+- **Add app** adds new software to the list. Search winget by name, click a result, and it fills in the ID and name and suggests a category. You can also type an ID and click **Look up**. The new app is saved to `apps.json`.
+
+### How the category is suggested
+
+The suggestion comes from the package's winget tags, name, publisher and description, matched against keyword lists for each category (`$categoryHints` near the Add app code in `install_app.ps1`). Tags count most, the description least. The best match fills the Category box; you can pick another or type a new one before adding. If nothing matches, the box stays empty. To improve the suggestions, add keywords to those lists.
 
 ## Run it
 

@@ -468,6 +468,43 @@ $themeXaml = @'
     </Setter.Value>
   </Setter>
 </Style>
+<Style TargetType="ListBox">
+  <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="ListBox">
+        <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="5">
+          <ScrollViewer Focusable="False" Padding="3">
+            <ItemsPresenter/>
+          </ScrollViewer>
+        </Border>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
+
+<Style TargetType="ListBoxItem">
+  <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="ListBoxItem">
+        <Border x:Name="Bd" Padding="8,1" CornerRadius="4" BorderThickness="1" BorderBrush="Transparent" Background="Transparent">
+          <ContentPresenter/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Setter TargetName="Bd" Property="Background" Value="{StaticResource Line}"/>
+          </Trigger>
+          <Trigger Property="IsSelected" Value="True">
+            <Setter TargetName="Bd" Property="Background" Value="{StaticResource Line}"/>
+            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
 '@
 
 function ConvertTo-ThemedXaml([string]$text) {
@@ -754,25 +791,193 @@ $timer.Add_Tick({
 	while ($sync.Queue.TryDequeue([ref]$message)) { Receive-Message $message }
 })
 
-# --- Add app dialog --------------------------------------------------------------------------------
+# --- Add app: search winget and suggest a category -------------------------------------------------
+# Keywords that point to each category. They are matched against a package's winget tags (strongest),
+# its name, publisher and moniker, and its description (weakest). The best score wins; you can still
+# change the category before adding. Edit these lists to tune the suggestions.
+$categoryHints = [ordered]@{
+	'Browsers' = 'browser', 'web-browser', 'chromium', 'gecko'
+	'Communication' = 'chat', 'messaging', 'messenger', 'voip', 'email', 'mail', 'communication', 'video-call', 'meeting', 'discord'
+	'Security & Privacy' = 'vpn', 'password', 'password-manager', 'security', 'privacy', 'antivirus', 'encryption', 'firewall', '2fa', 'authenticator'
+	'Cloud Storage' = 'cloud', 'cloud-storage', 'sync', 'backup', 'onedrive', 'photos'
+	'Gaming' = 'game', 'games', 'gaming', 'game-launcher', 'steam', 'mods', 'modding', 'emulator'
+	'Development' = 'developer', 'development', 'programming', 'ide', 'git', 'python', 'java', 'nodejs', 'javascript', 'terminal', 'shell', 'cli', 'sdk', 'compiler', 'docker', 'wsl', 'ai', 'llm'
+	'Productivity' = 'office', 'productivity', 'pdf', 'notes', 'note-taking', 'markdown', 'document', 'spreadsheet', 'text-editor', 'todo', 'calendar'
+	'Media & Entertainment' = 'media', 'video', 'audio', 'music', 'player', 'media-player', 'streaming', 'recording', 'podcast', 'video-editor'
+	'Creative Tools' = 'image', 'image-editor', 'photo', 'graphics', 'drawing', 'painting', '3d', 'design', 'modeling', 'vector', 'animation', 'upscaling'
+	'File Management' = 'archive', 'zip', 'rar', '7z', 'compression', 'file-manager', 'downloader', 'download-manager', 'torrent', 'bittorrent', 'converter'
+	'System Monitoring' = 'monitoring', 'hardware-monitor', 'temperature', 'sensor', 'sensors', 'benchmark', 'cpu', 'gpu', 'diagnostics'
+	'System Tools' = 'system', 'utility', 'tweak', 'tweaks', 'partition', 'disk', 'package-manager', 'uninstaller', 'cleaner', 'registry'
+	'Customization' = 'customization', 'customize', 'theme', 'taskbar', 'start-menu', 'wallpaper', 'context-menu', 'appearance'
+	'Hardware & Drivers' = 'driver', 'drivers', 'mouse', 'keyboard', 'peripheral', 'peripherals', 'rgb', 'headset', 'webcam', 'tablet'
+	'Utilities' = 'clock', 'timer', 'file-transfer', 'file-sharing', 'airdrop', 'screenshot', 'clipboard', 'remote-desktop'
+	'System Dependencies' = 'runtime', 'redistributable', 'framework', 'dotnet', 'vcredist', 'visual-c++'
+}
+
+# Cleans one line of winget output but keeps it whole (table lines included).
+function Get-CleanLine([string]$text) {
+	$text = $text -replace '\x1B\[[0-9;?]*[A-Za-z]', ''
+	$text = $text -replace '[\b]', ''
+	$segments = @($text -split "`r" | Where-Object { $_.Trim() })
+	if ($segments.Count -eq 0) { return '' }
+	$segments[-1].TrimEnd()
+}
+
+function Get-TableCell([string]$line, $starts, [int]$column) {
+	$start = $starts[$column]
+	if ($start -ge $line.Length) { return '' }
+	$end = $line.Length
+	if ($column + 1 -lt $starts.Count) { $end = [Math]::Min($starts[$column + 1], $line.Length) }
+	$line.Substring($start, $end - $start).Trim()
+}
+
+# winget search prints a table: header, a line of dashes, then one package per line.
+function Find-WingetPackage([string]$query) {
+	$lines = @(& winget search $query --accept-source-agreements 2>&1 | ForEach-Object { Get-CleanLine "$_" })
+	$dashes = -1
+	for ($i = 1; $i -lt $lines.Count; $i++) {
+		if ($lines[$i] -match '^-{10,}$') { $dashes = $i; break }
+	}
+	if ($dashes -lt 1 -or $dashes -ge $lines.Count - 1) { return @() }
+	# Column starts = where each header word starts (Name, Id, Version, [Match], [Source]).
+	$starts = @([regex]::Matches($lines[$dashes - 1], '(?<!\S)\S') | ForEach-Object { $_.Index })
+	if ($starts.Count -lt 3) { return @() }
+	$known = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+	foreach ($app in $apps) { [void]$known.Add($app.Id) }
+	$results = foreach ($line in $lines[($dashes + 1)..($lines.Count - 1)]) {
+		$name = Get-TableCell $line $starts 0
+		$id = Get-TableCell $line $starts 1
+		# A cut-off ID (ends in ...) can't be installed, so it's left out.
+		if (-not $id -or $id -match '\s' -or $id.IndexOf([char]0x2026) -ge 0) { continue }
+		# The source (winget or msstore) is the row's last word, which survives uneven spacing.
+		$source = ''
+		$lastWord = ($line.Trim() -split '\s+')[-1]
+		if ($lastWord -in 'winget', 'msstore') { $source = $lastWord }
+		$detail = $id
+		if ($source) { $detail += "  -  $source" }
+		if ($known.Contains($id)) { $detail += '  -  already in your list' }
+		[pscustomobject]@{ Name = $name; Id = $id; Detail = $detail }
+	}
+	@($results)
+}
+
+# Reads winget show: the Found line, plain "Key: value" fields and the indented Tags list.
+function Get-WingetDetails([string]$id) {
+	$lines = @(& winget show --id $id --exact --accept-source-agreements 2>&1 | ForEach-Object { Get-CleanLine "$_" })
+	$details = @{ Name = $null; Id = $null; Tags = @(); Fields = @{} }
+	$key = $null
+	foreach ($line in $lines) {
+		if (-not $line.Trim()) { continue }
+		if ($line -match '^\s*Found (.+) \[(.+)\]\s*$') {
+			$details.Name = $Matches[1].Trim()
+			$details.Id = $Matches[2].Trim()
+			continue
+		}
+		if ($line -match '^(\S[^:]*):\s*(.*)$') {
+			$key = $Matches[1]
+			$details.Fields[$key] = $Matches[2].Trim()
+			continue
+		}
+		if ($key -and $line -match '^\s+(.+)$') {
+			if ($key -eq 'Tags') {
+				$details.Tags += $Matches[1].Trim()
+			} else {
+				$details.Fields[$key] = ($details.Fields[$key] + ' ' + $Matches[1].Trim()).Trim()
+			}
+		}
+	}
+	if (-not $details.Id) { return $null }
+	$details
+}
+
+function Get-SuggestedCategory($details) {
+	$texts = @(
+		@{ Weight = 3; Text = ($details.Tags -join ' ') },
+		@{ Weight = 2; Text = "$($details.Name) $($details.Fields['Publisher']) $($details.Fields['Moniker'])" },
+		@{ Weight = 1; Text = "$($details.Fields['Description'])" }
+	)
+	$best = ''
+	$bestScore = 0
+	foreach ($category in $categoryHints.Keys) {
+		$score = 0
+		foreach ($entry in $texts) {
+			$text = $entry.Text.ToLowerInvariant()
+			foreach ($hint in $categoryHints[$category]) {
+				if ($text -match ('(^|[^a-z0-9+])' + [regex]::Escape($hint) + '($|[^a-z0-9+])')) { $score += $entry.Weight }
+			}
+		}
+		if ($score -gt $bestScore) { $best = $category; $bestScore = $score }
+	}
+	$best
+}
+
+# Lets the window repaint (status text, wait cursor) before a slow winget call.
+function Invoke-Repaint {
+	$script:addDialog.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::Background)
+}
+
+# Fills the ID, name and suggested category from winget show.
+function Set-FromWinget([string]$id, [string]$preferredName) {
+	$script:addStatus.Text = "Reading $id from winget..."
+	$script:addDialog.Cursor = [Windows.Input.Cursors]::Wait
+	Invoke-Repaint
+	$details = Get-WingetDetails $id
+	$script:addDialog.Cursor = $null
+	if (-not $details) {
+		$script:addStatus.Text = "winget found no package with the ID '$id'. Check the spelling, or use the search above."
+		return
+	}
+	$script:newId.Text = $details.Id
+	if ($preferredName -and $preferredName.IndexOf([char]0x2026) -lt 0) {
+		$script:newName.Text = $preferredName
+	} else {
+		$script:newName.Text = $details.Name
+	}
+	$category = Get-SuggestedCategory $details
+	$tags = ''
+	if ($details.Tags.Count -gt 0) { $tags = ' Tags: ' + (($details.Tags | Select-Object -First 8) -join ', ') + '.' }
+	if ($category) {
+		$script:newCategory.Text = $category
+		$script:addStatus.Text = "Suggested category: $category. Change it if it doesn't fit.$tags"
+	} else {
+		$script:newCategory.Text = ''
+		$script:addStatus.Text = "No category matched; pick one or type a new one.$tags"
+	}
+}
+
 $addXamlText = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Add app" Width="460" SizeToContent="Height" ResizeMode="NoResize"
+        Title="Add app" Width="560" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13"
         Background="{DynamicResource Bg}" Foreground="{DynamicResource Ink}">
   <Window.Resources>
     <!--THEME-->
   </Window.Resources>
   <StackPanel Margin="16">
-    <TextBlock Text="winget ID (for example Mozilla.Firefox, or a Microsoft Store ID like 9NKSQGP7F2NH)" TextWrapping="Wrap" Margin="0,0,0,4"/>
+    <TextBlock Text="Search winget by name" Margin="0,0,0,4"/>
+    <DockPanel Margin="0,0,0,8">
+      <Button Name="BtnFind" Content="Search" DockPanel.Dock="Right" Padding="12,4" Margin="6,0,0,0"/>
+      <TextBox Name="FindText" Padding="4" VerticalContentAlignment="Center"/>
+    </DockPanel>
+    <ListBox Name="Results" Height="200" Margin="0,0,0,16">
+      <ListBox.ItemTemplate>
+        <DataTemplate>
+          <StackPanel Margin="0,3">
+            <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+            <TextBlock Text="{Binding Detail}" FontSize="11" Foreground="{StaticResource Mute}"/>
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+    <TextBlock Text="winget ID (filled in by the search, or type one, like Mozilla.Firefox or a Store ID like 9NKSQGP7F2NH)" TextWrapping="Wrap" Margin="0,0,0,4"/>
     <DockPanel Margin="0,0,0,12">
       <Button Name="BtnLookup" Content="Look up" DockPanel.Dock="Right" Padding="12,4" Margin="6,0,0,0"/>
       <TextBox Name="NewId" Padding="4"/>
     </DockPanel>
     <TextBlock Text="Name" Margin="0,0,0,4"/>
     <TextBox Name="NewName" Padding="4" Margin="0,0,0,12"/>
-    <TextBlock Text="Category (pick one or type a new one)" Margin="0,0,0,4"/>
+    <TextBlock Text="Category (suggested from winget; pick another or type a new one)" Margin="0,0,0,4"/>
     <ComboBox Name="NewCategory" IsEditable="True" Padding="4" Margin="0,0,0,12"/>
     <TextBlock Name="AddStatus" TextWrapping="Wrap" Foreground="{StaticResource Mute}" Margin="0,0,0,12"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
@@ -789,33 +994,51 @@ function Show-AddDialog {
 	$script:addDialog = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $addXaml))
 	$script:addDialog.Owner = $window
 	$script:addDialog.Add_SourceInitialized({ Set-TitleBar $script:addDialog })
+	$script:findText = $script:addDialog.FindName('FindText')
+	$script:results = $script:addDialog.FindName('Results')
 	$script:newId = $script:addDialog.FindName('NewId')
 	$script:newName = $script:addDialog.FindName('NewName')
 	$script:newCategory = $script:addDialog.FindName('NewCategory')
 	$script:addStatus = $script:addDialog.FindName('AddStatus')
-	foreach ($category in ($apps | ForEach-Object { $_.Category } | Select-Object -Unique)) {
+	$categories = @($apps | ForEach-Object { $_.Category }) + @($categoryHints.Keys)
+	foreach ($category in ($categories | Select-Object -Unique)) {
 		[void]$script:newCategory.Items.Add($category)
 	}
 
+	$script:runSearch = {
+		$query = $script:findText.Text.Trim()
+		if (-not $query) { $script:addStatus.Text = 'Type part of an app name first.'; return }
+		$script:addStatus.Text = "Searching winget for '$query'..."
+		$script:addDialog.Cursor = [Windows.Input.Cursors]::Wait
+		Invoke-Repaint
+		$found = @(Find-WingetPackage $query)
+		$script:addDialog.Cursor = $null
+		$script:results.ItemsSource = $found
+		if ($found.Count -eq 0) {
+			$script:addStatus.Text = "Nothing found for '$query'."
+		} else {
+			$script:addStatus.Text = "$($found.Count) found. Click one to fill in its details."
+		}
+	}
+	$script:addDialog.FindName('BtnFind').Add_Click({ & $script:runSearch })
+	# Enter in the search box searches instead of pressing "Add to list".
+	$script:findText.Add_PreviewKeyDown({
+		param($control, $e)
+		if ($e.Key -eq 'Return') {
+			$e.Handled = $true
+			& $script:runSearch
+		}
+	})
+
+	$script:results.Add_SelectionChanged({
+		$item = $script:results.SelectedItem
+		if ($item) { Set-FromWinget $item.Id $item.Name }
+	})
+
 	$script:addDialog.FindName('BtnLookup').Add_Click({
 		$id = $script:newId.Text.Trim()
-		if (-not $id) { $script:addStatus.Text = 'Type a winget ID first.'; return }
-		$script:addStatus.Text = "Looking up $id..."
-		$script:addDialog.Cursor = [Windows.Input.Cursors]::Wait
-		$script:addDialog.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::Background)
-		$output = @(& winget show --id $id --exact --accept-source-agreements 2>&1 | ForEach-Object { Format-WingetLine "$_" })
-		$script:addDialog.Cursor = $null
-		$found = $null
-		foreach ($line in $output) {
-			if ($line -match '^\s*Found (.+) \[(.+)\]\s*$') { $found = $Matches; break }
-		}
-		if ($found) {
-			$script:newName.Text = $found[1].Trim()
-			$script:newId.Text = $found[2].Trim()
-			$script:addStatus.Text = "Found in winget: $($found[1].Trim())"
-		} else {
-			$script:addStatus.Text = "winget found no package with the ID '$id'. Check the spelling (winget search in a terminal helps)."
-		}
+		if (-not $id) { $script:addStatus.Text = 'Type a winget ID first, or use the search above.'; return }
+		Set-FromWinget $id $null
 	})
 
 	$script:addDialog.FindName('BtnAddOk').Add_Click({
