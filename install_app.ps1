@@ -1,155 +1,613 @@
-#Requires -RunAsAdministrator
+# win-script: pick apps from apps.json in a window and install them with winget.
+# Run: right-click install_app.ps1 > Run with PowerShell. It asks for admin rights by itself.
 
-$apps = @(
-	# Browsers
-	"Google.Chrome",
-	"Brave.Brave",
-	"Mozilla.Firefox",
-	"Microsoft.Edge",
-
-	# Communication
-	"9NKSQGP7F2NH", # WhatsApp
-	"Discord.Discord",
-	"Proton.ProtonMail",
-
-	# Security & Privacy
-	"Proton.ProtonPass",
-	"Proton.ProtonVPN",
-	"Cloudflare.Warp",
-
-	# Cloud Storage
-	"Proton.ProtonDrive",
-	"ente-io.photos-desktop",
-
-	# Gaming
-	"Valve.Steam",
-	"ElectronicArts.EADesktop",
-	"Ubisoft.Connect",
-	"ParadoxInteractive.ParadoxLauncher",
-	"NexusMods.Vortex",
-	"Blizzard.BattleNet",
-	"Parsec.Parsec",
-
-	# Development
-	"Microsoft.VisualStudioCode",
-	"9MSVKQC78PK6", # Debian (WSL)
-	"Python.Launcher",
-	"Python.Python.3.9",
-	"Oracle.JavaRuntimeEnvironment",
-	"OpenJS.NodeJS",
-	"Microsoft.WindowsTerminal",
-	"Git.Git",
-	"Microsoft.PowerShell",
-	"JanDeDobbeleer.OhMyPosh",
-	"Anthropic.Claude",
-	"Ollama.Ollama",
-
-	# Productivity
-	"TheDocumentFoundation.LibreOffice",
-	"PDFgear.PDFgear",
-	"Notepad++.Notepad++",
-	"Obsidian.Obsidian",
-
-	# Media & Entertainment
-	"VideoLAN.VLC",
-	"OBSProject.OBSStudio",
-	"Spotify.Spotify",
-	"9NMS233VM4Z9", # Amazon Music
-	"Audacity.Audacity",
-	"HandBrake.HandBrake",
-
-	# Creative Tools
-	"GIMP.GIMP.3",
-	"BlenderFoundation.Blender",
-	"Upscayl.Upscayl",
-
-	# File Management
-	"7zip.7zip",
-	"M2Team.NanaZip",
-	"RARLab.WinRAR",
-	"qBittorrent.qBittorrent",
-	"SoftDeluxe.FreeDownloadManager",
-	"AdrienAllard.FileConverter",
-
-	# System Monitoring
-	"ALCPU.CoreTemp",
-	"CPUID.HWMonitor",
-	"CPUID.CPU-Z",
-	"TechPowerUp.GPU-Z",
-	"CrystalDewWorld.CrystalDiskInfo",
-
-	# System Tools
-	"9P8LTPGCBZXD", # Wintoys
-	"MartiCliment.UniGetUI",
-	"Chocolatey.Chocolatey",
-	"Eassos.DiskGenius",
-	"MiniTool.PartitionWizard.Free",
-	"IObit.IObitUnlocker",
-
-	# Customization
-	"9PF4KZ2VN4W9", # TranslucentTB
-	"Nilesoft.Shell",
-	"StartIsBack.StartAllBack",
-	"FxSound.FxSound",
-
-	# Hardware & Drivers
-	"Corsair.iCUE.5",
-	"Logitech.OptionsPlus",
-	"Logitech.GHUB",
-	"Logitech.LogiTune",
-	"Wacom.WacomTabletDriver",
-	"Nvidia.PhysX",
-
-	# Utilities
-	"Starpine.Screenbox",
-	"9N7JSXC1SJK6", # Blip Transfer
-	"9WZDNCRFJ3PR", # Windows Clock
-	"9WZDNCRFJBBG", # Windows Voice Recorder
-	"Nickvision.Parabolic",
-	"LocalSend.LocalSend",
-	"Famatech.RadminVPN",
-
-	# System Dependencies
-	"Microsoft.AppInstaller",
-	"Microsoft.DotNet.DesktopRuntime.6",
-	"Microsoft.DotNet.DesktopRuntime.8",
-	"Microsoft.ServerSpeechPlatformRuntime",
-	"Microsoft.VCLibs.Desktop.14",
-	"Microsoft.VCRedist.2005.x86",
-	"Microsoft.VCRedist.2008.x64",
-	"Microsoft.VCRedist.2008.x86",
-	"Microsoft.VCRedist.2010.x64",
-	"Microsoft.VCRedist.2010.x86",
-	"Microsoft.VCRedist.2012.x64",
-	"Microsoft.VCRedist.2012.x86",
-	"Microsoft.VCRedist.2013.x64",
-	"Microsoft.VCRedist.2013.x86",
-	"Microsoft.VCRedist.2015+.x64",
-	"Microsoft.VCRedist.2015+.x86",
-	"Microsoft.VSTOR"
-)
-
-$total = $apps.Count
-$counter = 0
-
-foreach ($app in $apps) {
-	$counter++
-	Write-Host "[$counter/$total] Installing $app..." -ForegroundColor Cyan
-	
+# --- Restart as admin, in Windows PowerShell (STA), if needed ----------------------------------
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$isAdmin = (New-Object Security.Principal.WindowsPrincipal $identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$isSta = [Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA'
+if (-not $isAdmin -or -not $isSta -or $PSVersionTable.PSEdition -ne 'Desktop') {
+	$arguments = "-NoProfile -STA -ExecutionPolicy Bypass -File `"$PSCommandPath`""
 	try {
-		# Special case for Battle.net (Requires custom location)
-		if ($app -eq "Blizzard.BattleNet") {
-			winget install $app --silent --accept-package-agreements --accept-source-agreements --location "C:\Program Files (x86)\Battle.net"
+		if ($isAdmin) {
+			Start-Process powershell.exe -ArgumentList $arguments
 		} else {
-			winget install $app --silent --accept-package-agreements --accept-source-agreements
+			Start-Process powershell.exe -ArgumentList $arguments -Verb RunAs
 		}
-
-		Write-Host "[$counter/$total] $app installed successfully." -ForegroundColor Green
+	} catch {
+		Write-Host 'win-script needs admin rights to install apps.' -ForegroundColor Red
 	}
-	catch {
-		Write-Host "[$counter/$total] Failed to install $app." -ForegroundColor Red
+	exit
+}
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+
+$appsFile = Join-Path $PSScriptRoot 'apps.json'
+
+if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+	[Windows.MessageBox]::Show("winget was not found.`n`nUpdate 'App Installer' from the Microsoft Store, then run this again.", 'win-script') | Out-Null
+	exit 1
+}
+if (-not (Test-Path $appsFile)) {
+	[Windows.MessageBox]::Show("apps.json was not found next to the script:`n$appsFile", 'win-script') | Out-Null
+	exit 1
+}
+
+# winget prints UTF-8; read it as UTF-8.
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+
+# --- One app in the list ----------------------------------------------------------------------
+if (-not ('WinScriptApp' -as [type])) {
+	Add-Type -TypeDefinition @'
+using System.ComponentModel;
+public class WinScriptApp : INotifyPropertyChanged {
+	public event PropertyChangedEventHandler PropertyChanged;
+	private void Raise(string name) {
+		PropertyChangedEventHandler handler = PropertyChanged;
+		if (handler != null) handler(this, new PropertyChangedEventArgs(name));
+	}
+	public string Name { get; set; }
+	public string Id { get; set; }
+	public string Category { get; set; }
+	public string[] Args { get; set; }
+	private bool isChecked;
+	public bool IsChecked {
+		get { return isChecked; }
+		set { if (isChecked != value) { isChecked = value; Raise("IsChecked"); } }
+	}
+	private bool installed;
+	public bool Installed {
+		get { return installed; }
+		set { installed = value; Raise("Installed"); Raise("CanSelect"); }
+	}
+	public bool CanSelect { get { return !installed; } }
+	private string status = "";
+	public string Status {
+		get { return status; }
+		set { status = value; Raise("Status"); }
+	}
+}
+'@
+}
+
+# --- apps.json ----------------------------------------------------------------------------------
+function ConvertTo-JsonText([string]$text) {
+	$escaped = $text.Replace('\', '\\').Replace('"', '\"').Replace("`t", '\t').Replace("`r", '\r').Replace("`n", '\n')
+	'"' + $escaped + '"'
+}
+
+function Read-AppList {
+	$items = New-Object 'System.Collections.ObjectModel.ObservableCollection[WinScriptApp]'
+	$data = Get-Content $appsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+	foreach ($entry in $data) {
+		$app = New-Object WinScriptApp
+		$app.Name = $entry.name
+		$app.Id = $entry.id
+		$app.Category = $entry.category
+		if ($entry.args) { $app.Args = [string[]]@($entry.args) } else { $app.Args = [string[]]@() }
+		$items.Add($app)
+	}
+	, $items
+}
+
+# One app per line, so edits to the list stay easy to read in git.
+function Save-AppList {
+	$lines = foreach ($app in $apps) {
+		$parts = @(
+			'"category":' + (ConvertTo-JsonText $app.Category),
+			'"name":' + (ConvertTo-JsonText $app.Name),
+			'"id":' + (ConvertTo-JsonText $app.Id)
+		)
+		if ($app.Args.Count -gt 0) {
+			$parts += '"args":[' + (($app.Args | ForEach-Object { ConvertTo-JsonText $_ }) -join ',') + ']'
+		}
+		'  {' + ($parts -join ',') + '}'
+	}
+	$text = "[`n" + ($lines -join ",`n") + "`n]`n"
+	[IO.File]::WriteAllText($appsFile, $text, (New-Object Text.UTF8Encoding $false))
+}
+
+$apps = Read-AppList
+
+# --- Background worker: winget runs here so the window never freezes -------------------------
+$sync = [hashtable]::Synchronized(@{ Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]' })
+
+$worker = {
+	param($sync, $mode, $jobs)
+	function Send($message) { $sync.Queue.Enqueue($message) }
+	$common = @('--accept-source-agreements', '--disable-interactivity')
+
+	try {
+		if ($mode -eq 'scan') {
+			$file = Join-Path $env:TEMP 'win-script-installed.json'
+			Remove-Item $file -ErrorAction SilentlyContinue
+			& winget export -o $file --accept-source-agreements *> $null
+			$ids = @()
+			if (Test-Path $file) {
+				$export = Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json
+				foreach ($source in $export.Sources) {
+					foreach ($package in $source.Packages) { $ids += $package.PackageIdentifier }
+				}
+				Remove-Item $file -ErrorAction SilentlyContinue
+			}
+			Send @{ Type = 'scan'; Ids = $ids }
+		}
+		elseif ($mode -eq 'install') {
+			foreach ($job in $jobs) {
+				Send @{ Type = 'start'; Id = $job.Id; Name = $job.Name }
+				$argv = @('install', '--id', $job.Id, '--exact', '--silent', '--accept-package-agreements') + $common + $job.Args
+				& winget @argv 2>&1 | ForEach-Object { Send @{ Type = 'line'; Text = "$_" } }
+				Send @{ Type = 'end'; Id = $job.Id; Code = $LASTEXITCODE }
+			}
+		}
+		elseif ($mode -eq 'upgrade') {
+			Send @{ Type = 'start'; Id = ''; Name = 'all installed apps' }
+			$argv = @('upgrade', '--all', '--silent', '--accept-package-agreements') + $common
+			& winget @argv 2>&1 | ForEach-Object { Send @{ Type = 'line'; Text = "$_" } }
+			Send @{ Type = 'end'; Id = ''; Code = $LASTEXITCODE }
+		}
+	} catch {
+		Send @{ Type = 'line'; Text = "Error: $($_.Exception.Message)" }
+	} finally {
+		# Always sent, so the window never stays locked.
+		Send @{ Type = 'finished'; Mode = $mode }
 	}
 }
 
-Write-Host ""
-Write-Host "✅ Installation complete! $total packages processed." -ForegroundColor Cyan
+$script:busy = $false
+$script:runner = $null
+$script:handle = $null
+$script:mode = ''
+$script:total = 0
+$script:doneCount = 0
+$script:failedCount = 0
+$script:current = $null
+$script:installedIds = $null
+
+function Start-Worker([string]$mode, $jobs) {
+	$script:busy = $true
+	$script:mode = $mode
+	Set-Busy $true
+	$ps = [PowerShell]::Create()
+	[void]$ps.AddScript($worker).AddArgument($sync).AddArgument($mode).AddArgument($jobs)
+	$script:runner = $ps
+	$script:handle = $ps.BeginInvoke()
+}
+
+# --- Window ----------------------------------------------------------------------------------------
+[xml]$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="win-script" Width="1100" Height="780" MinWidth="760" MinHeight="520"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13" Background="#F6F5F1">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="12,5"/>
+      <Setter Property="Margin" Value="6,0,0,0"/>
+    </Style>
+  </Window.Resources>
+  <Grid Margin="16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="150"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <DockPanel Grid.Row="0" Margin="0,0,0,12">
+      <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+        <Button Name="BtnAll" Content="Select all"/>
+        <Button Name="BtnNone" Content="Select none"/>
+        <Button Name="BtnLoad" Content="Load selection..."/>
+        <Button Name="BtnSave" Content="Save selection..."/>
+        <Button Name="BtnAdd" Content="Add app..."/>
+        <Button Name="BtnRefresh" Content="Refresh"/>
+      </StackPanel>
+      <TextBlock Text="Search" VerticalAlignment="Center" Margin="0,0,8,0"/>
+      <TextBox Name="Search" Padding="4" VerticalContentAlignment="Center" Margin="0,0,6,0"/>
+    </DockPanel>
+
+    <Border Grid.Row="1" BorderBrush="#D8D6CF" BorderThickness="1" Background="White" CornerRadius="4">
+      <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Padding="14,0,14,14">
+        <ItemsControl Name="AppList">
+          <ItemsControl.GroupStyle>
+            <GroupStyle>
+              <GroupStyle.HeaderTemplate>
+                <DataTemplate>
+                  <StackPanel Orientation="Horizontal" Margin="0,14,0,6">
+                    <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <Button Content="all / none" Tag="{Binding Name}" Padding="8,1" Margin="10,0,0,0" FontSize="11"/>
+                  </StackPanel>
+                </DataTemplate>
+              </GroupStyle.HeaderTemplate>
+            </GroupStyle>
+          </ItemsControl.GroupStyle>
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <WrapPanel/>
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <StackPanel Width="250" Margin="0,3,0,3" ToolTip="{Binding Id}">
+                <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" IsEnabled="{Binding CanSelect}">
+                  <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                </CheckBox>
+                <TextBlock Text="{Binding Status}" Margin="20,0,0,0" FontSize="11" Foreground="#77756E"/>
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+    </Border>
+
+    <DockPanel Grid.Row="2" Margin="0,12,0,6">
+      <TextBlock Name="StatusText" DockPanel.Dock="Left" Width="360" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      <ProgressBar Name="Progress" Height="8" VerticalAlignment="Center"/>
+    </DockPanel>
+
+    <TextBox Grid.Row="3" Name="Log" IsReadOnly="True" FontFamily="Consolas" FontSize="12"
+             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
+
+    <DockPanel Grid.Row="4" Margin="0,12,0,0">
+      <Button Name="BtnInstall" DockPanel.Dock="Right" Content="Install selected (0)" FontWeight="SemiBold" Padding="18,6"/>
+      <Button Name="BtnUpgrade" DockPanel.Dock="Right" Content="Upgrade all" Padding="18,6"/>
+      <TextBlock Name="Summary" VerticalAlignment="Center" Foreground="#77756E"/>
+    </DockPanel>
+  </Grid>
+</Window>
+'@
+
+$window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+$ui = @{}
+foreach ($name in 'BtnAll', 'BtnNone', 'BtnLoad', 'BtnSave', 'BtnAdd', 'BtnRefresh', 'Search', 'AppList',
+	'StatusText', 'Progress', 'Log', 'BtnInstall', 'BtnUpgrade', 'Summary') {
+	$ui[$name] = $window.FindName($name)
+}
+$window.Title = "win-script - $($apps.Count) apps"
+
+$view = [Windows.Data.CollectionViewSource]::GetDefaultView($apps)
+$view.GroupDescriptions.Add((New-Object Windows.Data.PropertyGroupDescription 'Category'))
+$ui.AppList.ItemsSource = $view
+
+function Test-Visible($app) {
+	$query = $ui.Search.Text.Trim()
+	if (-not $query) { return $true }
+	foreach ($field in $app.Name, $app.Id, $app.Category) {
+		if ($field.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+	}
+	return $false
+}
+$view.Filter = [Predicate[object]] { param($app) Test-Visible $app }
+
+# --- Helpers ---------------------------------------------------------------------------------------
+function Write-Log([string]$text) {
+	$ui.Log.AppendText($text + "`r`n")
+	$ui.Log.ScrollToEnd()
+}
+
+function Update-Summary {
+	$selected = @($apps | Where-Object { $_.IsChecked -and $_.CanSelect }).Count
+	$installed = @($apps | Where-Object { $_.Installed }).Count
+	$ui.BtnInstall.Content = "Install selected ($selected)"
+	$ui.Summary.Text = "$($apps.Count) apps, $installed already installed, $selected selected"
+}
+
+function Set-Busy([bool]$value) {
+	foreach ($name in 'BtnAll', 'BtnNone', 'BtnLoad', 'BtnSave', 'BtnAdd', 'BtnRefresh', 'BtnInstall', 'BtnUpgrade', 'AppList') {
+		$ui[$name].IsEnabled = -not $value
+	}
+	$ui.Progress.IsIndeterminate = $false
+	if (-not $value) { $ui.Progress.Value = 0 }
+}
+
+# Keeps the log readable: drops winget's spinner, progress bars and colour codes.
+function Format-WingetLine([string]$text) {
+	$text = $text -replace '\x1B\[[0-9;?]*[A-Za-z]', ''
+	$text = $text -replace '[\b]', ''
+	$segments = @($text -split "`r" | Where-Object { $_.Trim() })
+	if ($segments.Count -eq 0) { return $null }
+	$text = $segments[-1].TrimEnd()
+	if ($text -match '^[\s\-\\|/]*$') { return $null }
+	if ($text.IndexOf([char]0x2588) -ge 0 -or $text.IndexOf([char]0x2592) -ge 0) { return $null }
+	if ($text -match '^\s*[\d.,]+\s*[KMG]?B\s*/\s*[\d.,]+\s*[KMG]?B\s*$') { return $null }
+	if ($text -match '^\s*\d+\s*%\s*$') { return $null }
+	return $text
+}
+
+function Get-ResultText([int]$code) {
+	switch ($code) {
+		0 { return 'done' }
+		3010 { return 'done (restart needed)' }
+		-1978335135 { return 'already installed' }
+		-1978335189 { return 'up to date' }
+		default { return ('failed (0x{0:X8})' -f $code) }
+	}
+}
+
+function Start-Scan {
+	$ui.StatusText.Text = 'Checking which apps are already installed...'
+	$ui.Progress.IsIndeterminate = $true
+	Start-Worker 'scan' $null
+	$ui.Progress.IsIndeterminate = $true
+}
+
+# --- Messages from the worker ------------------------------------------------------------------
+function Receive-Message($message) {
+	switch ($message.Type) {
+		'line' {
+			$text = Format-WingetLine $message.Text
+			if ($text) { Write-Log "    $text" }
+		}
+		'start' {
+			$script:current = $apps | Where-Object { $_.Id -eq $message.Id } | Select-Object -First 1
+			if ($script:current) { $script:current.Status = 'installing...' }
+			$position = $script:doneCount + 1
+			if ($script:mode -eq 'install') {
+				$ui.StatusText.Text = "[$position/$($script:total)] Installing $($message.Name)..."
+				Write-Log "==> [$position/$($script:total)] $($message.Name) ($($message.Id))"
+			} else {
+				$ui.StatusText.Text = 'Upgrading all installed apps...'
+				Write-Log '==> winget upgrade --all'
+			}
+		}
+		'end' {
+			$result = Get-ResultText ([int]$message.Code)
+			if ($result -like 'failed*') { $script:failedCount++ }
+			if ($script:current) { $script:current.Status = $result }
+			Write-Log "    $result"
+			$script:doneCount++
+			if ($script:total -gt 0) { $ui.Progress.Value = 100 * $script:doneCount / $script:total }
+		}
+		'scan' {
+			$found = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+			foreach ($id in $message.Ids) { [void]$found.Add($id) }
+			foreach ($app in $apps) {
+				$app.Installed = $found.Contains($app.Id)
+				if ($app.Installed) {
+					$app.IsChecked = $false
+					$app.Status = 'installed'
+				} elseif ($app.Status -eq 'installed') {
+					$app.Status = ''
+				}
+			}
+			$script:installedIds = $found
+		}
+		'finished' {
+			try { $script:runner.EndInvoke($script:handle) } catch { }
+			$script:runner.Dispose()
+			$script:runner = $null
+			$script:busy = $false
+			Set-Busy $false
+			if ($message.Mode -eq 'install') {
+				$ok = $script:total - $script:failedCount
+				Write-Log "Finished: $ok of $($script:total) succeeded, $($script:failedCount) failed."
+				Write-Log ''
+				Start-Scan
+				return
+			}
+			if ($message.Mode -eq 'upgrade') {
+				Write-Log 'Upgrade finished.'
+				Write-Log ''
+				$ui.StatusText.Text = 'Upgrade finished.'
+			}
+			if ($message.Mode -eq 'scan') {
+				$installed = @($apps | Where-Object { $_.Installed }).Count
+				$ui.StatusText.Text = "Ready. $installed of $($apps.Count) apps are already installed."
+			}
+			Update-Summary
+		}
+	}
+}
+
+$timer = New-Object Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(150)
+$timer.Add_Tick({
+	$message = $null
+	while ($sync.Queue.TryDequeue([ref]$message)) { Receive-Message $message }
+})
+
+# --- Add app dialog --------------------------------------------------------------------------------
+[xml]$addXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="Add app" Width="460" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" Background="#F6F5F1">
+  <StackPanel Margin="16">
+    <TextBlock Text="winget ID (for example Mozilla.Firefox, or a Microsoft Store ID like 9NKSQGP7F2NH)" TextWrapping="Wrap" Margin="0,0,0,4"/>
+    <DockPanel Margin="0,0,0,12">
+      <Button Name="BtnLookup" Content="Look up" DockPanel.Dock="Right" Padding="12,4" Margin="6,0,0,0"/>
+      <TextBox Name="NewId" Padding="4"/>
+    </DockPanel>
+    <TextBlock Text="Name" Margin="0,0,0,4"/>
+    <TextBox Name="NewName" Padding="4" Margin="0,0,0,12"/>
+    <TextBlock Text="Category (pick one or type a new one)" Margin="0,0,0,4"/>
+    <ComboBox Name="NewCategory" IsEditable="True" Padding="4" Margin="0,0,0,12"/>
+    <TextBlock Name="AddStatus" TextWrapping="Wrap" Foreground="#77756E" Margin="0,0,0,12"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button Name="BtnAddOk" Content="Add to list" Padding="14,5" IsDefault="True"/>
+      <Button Name="BtnAddCancel" Content="Cancel" Padding="14,5" Margin="6,0,0,0" IsCancel="True"/>
+    </StackPanel>
+  </StackPanel>
+</Window>
+'@
+
+function Show-AddDialog {
+	# Script-scope variables, so the button handlers below always find them.
+	$script:addDialog = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $addXaml))
+	$script:addDialog.Owner = $window
+	$script:newId = $script:addDialog.FindName('NewId')
+	$script:newName = $script:addDialog.FindName('NewName')
+	$script:newCategory = $script:addDialog.FindName('NewCategory')
+	$script:addStatus = $script:addDialog.FindName('AddStatus')
+	foreach ($category in ($apps | ForEach-Object { $_.Category } | Select-Object -Unique)) {
+		[void]$script:newCategory.Items.Add($category)
+	}
+
+	$script:addDialog.FindName('BtnLookup').Add_Click({
+		$id = $script:newId.Text.Trim()
+		if (-not $id) { $script:addStatus.Text = 'Type a winget ID first.'; return }
+		$script:addStatus.Text = "Looking up $id..."
+		$script:addDialog.Cursor = [Windows.Input.Cursors]::Wait
+		$script:addDialog.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::Background)
+		$output = @(& winget show --id $id --exact --accept-source-agreements 2>&1 | ForEach-Object { Format-WingetLine "$_" })
+		$script:addDialog.Cursor = $null
+		$found = $null
+		foreach ($line in $output) {
+			if ($line -match '^\s*Found (.+) \[(.+)\]\s*$') { $found = $Matches; break }
+		}
+		if ($found) {
+			$script:newName.Text = $found[1].Trim()
+			$script:newId.Text = $found[2].Trim()
+			$script:addStatus.Text = "Found in winget: $($found[1].Trim())"
+		} else {
+			$script:addStatus.Text = "winget found no package with the ID '$id'. Check the spelling (winget search in a terminal helps)."
+		}
+	})
+
+	$script:addDialog.FindName('BtnAddOk').Add_Click({
+		$id = $script:newId.Text.Trim()
+		$name = $script:newName.Text.Trim()
+		$category = $script:newCategory.Text.Trim()
+		if (-not $id -or -not $name -or -not $category) {
+			$script:addStatus.Text = 'Fill in the ID, the name and the category.'
+			return
+		}
+		if ($apps | Where-Object { $_.Id -eq $id }) {
+			$script:addStatus.Text = "$id is already in the list."
+			return
+		}
+		$app = New-Object WinScriptApp
+		$app.Id = $id
+		$app.Name = $name
+		$app.Category = $category
+		$app.Args = [string[]]@()
+		if ($script:installedIds -and $script:installedIds.Contains($id)) {
+			$app.Installed = $true
+			$app.Status = 'installed'
+		} else {
+			$app.IsChecked = $true
+		}
+		# Put it after the last app of the same category; a new category goes at the end.
+		$index = -1
+		for ($i = 0; $i -lt $apps.Count; $i++) { if ($apps[$i].Category -eq $category) { $index = $i } }
+		if ($index -ge 0) { $apps.Insert($index + 1, $app) } else { $apps.Add($app) }
+		Save-AppList
+		Write-Log "Added $name ($id) to $category in apps.json."
+		$script:addDialog.DialogResult = $true
+	})
+
+	[void]$script:addDialog.ShowDialog()
+	$window.Title = "win-script - $($apps.Count) apps"
+	Update-Summary
+}
+
+# --- Selection files -----------------------------------------------------------------------------
+function Save-Selection {
+	$ids = @($apps | Where-Object { $_.IsChecked } | ForEach-Object { $_.Id })
+	if ($ids.Count -eq 0) {
+		[Windows.MessageBox]::Show('Nothing is selected.', 'win-script') | Out-Null
+		return
+	}
+	$dialog = New-Object Microsoft.Win32.SaveFileDialog
+	$dialog.Filter = 'Selection (*.json)|*.json'
+	$dialog.FileName = 'selection.json'
+	$dialog.InitialDirectory = $PSScriptRoot
+	if ($dialog.ShowDialog($window)) {
+		$text = "[`n" + (($ids | ForEach-Object { '  ' + (ConvertTo-JsonText $_) }) -join ",`n") + "`n]`n"
+		[IO.File]::WriteAllText($dialog.FileName, $text, (New-Object Text.UTF8Encoding $false))
+		Write-Log "Saved $($ids.Count) selected apps to $($dialog.FileName)."
+	}
+}
+
+function Import-Selection {
+	$dialog = New-Object Microsoft.Win32.OpenFileDialog
+	$dialog.Filter = 'Selection (*.json)|*.json'
+	$dialog.InitialDirectory = $PSScriptRoot
+	if (-not $dialog.ShowDialog($window)) { return }
+	try {
+		# Windows PowerShell returns a JSON array as one object; foreach unpacks it.
+		$parsed = Get-Content $dialog.FileName -Raw -Encoding UTF8 | ConvertFrom-Json
+		$ids = @(foreach ($item in $parsed) { [string]$item })
+	} catch {
+		[Windows.MessageBox]::Show("Couldn't read $($dialog.FileName).", 'win-script') | Out-Null
+		return
+	}
+	foreach ($app in $apps) { $app.IsChecked = $false }
+	$missing = @()
+	foreach ($id in $ids) {
+		$app = $apps | Where-Object { $_.Id -eq $id } | Select-Object -First 1
+		if (-not $app) { $missing += $id; continue }
+		if ($app.CanSelect) { $app.IsChecked = $true }
+	}
+	Write-Log "Loaded $($ids.Count) apps from $($dialog.FileName)."
+	if ($missing.Count -gt 0) { Write-Log ("Not in apps.json, skipped: " + ($missing -join ', ')) }
+	Update-Summary
+}
+
+# --- Buttons -------------------------------------------------------------------------------------
+$ui.Search.Add_TextChanged({ $view.Refresh() })
+
+$ui.BtnAll.Add_Click({
+	foreach ($app in $apps) { if ($app.CanSelect -and (Test-Visible $app)) { $app.IsChecked = $true } }
+	Update-Summary
+})
+$ui.BtnNone.Add_Click({
+	foreach ($app in $apps) { $app.IsChecked = $false }
+	Update-Summary
+})
+$ui.BtnLoad.Add_Click({ Import-Selection })
+$ui.BtnSave.Add_Click({ Save-Selection })
+$ui.BtnAdd.Add_Click({ Show-AddDialog })
+$ui.BtnRefresh.Add_Click({ Start-Scan })
+
+# Category "all / none" buttons and every checkbox click land here.
+$ui.AppList.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler] {
+	param($control, $e)
+	$source = $e.OriginalSource
+	if ($source -is [Windows.Controls.Button] -and $source.Tag) {
+		$group = @($apps | Where-Object { $_.Category -eq $source.Tag -and $_.CanSelect -and (Test-Visible $_) })
+		$check = @($group | Where-Object { -not $_.IsChecked }).Count -gt 0
+		foreach ($app in $group) { $app.IsChecked = $check }
+	}
+	Update-Summary
+})
+
+$ui.BtnInstall.Add_Click({
+	$selected = @($apps | Where-Object { $_.IsChecked -and $_.CanSelect })
+	if ($selected.Count -eq 0) {
+		[Windows.MessageBox]::Show('Tick the apps you want first.', 'win-script') | Out-Null
+		return
+	}
+	$jobs = @($selected | ForEach-Object { @{ Id = $_.Id; Name = $_.Name; Args = $_.Args } })
+	foreach ($app in $selected) { $app.Status = 'queued' }
+	$script:total = $jobs.Count
+	$script:doneCount = 0
+	$script:failedCount = 0
+	Write-Log "Installing $($jobs.Count) apps."
+	Start-Worker 'install' $jobs
+})
+
+$ui.BtnUpgrade.Add_Click({
+	$script:total = 1
+	$script:doneCount = 0
+	$script:failedCount = 0
+	Start-Worker 'upgrade' $null
+	$ui.Progress.IsIndeterminate = $true
+})
+
+$window.Add_Closing({
+	param($control, $e)
+	if ($script:busy) {
+		$answer = [Windows.MessageBox]::Show("winget is still working. Close anyway?`n`nThe app being installed right now may be left half-installed.", 'win-script', 'YesNo', 'Warning')
+		if ($answer -ne 'Yes') { $e.Cancel = $true }
+	}
+})
+
+$window.Add_ContentRendered({
+	$timer.Start()
+	Update-Summary
+	Start-Scan
+})
+
+[void]$window.ShowDialog()
+$timer.Stop()
