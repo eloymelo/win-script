@@ -1,12 +1,35 @@
 # win-script: pick apps from apps.json in a window and install them with winget.
-# Run: right-click install_app.ps1 > Run with PowerShell. It asks for admin rights by itself.
+# Run from the web:  irm https://raw.githubusercontent.com/eloymelo/win-script/main/install_app.ps1 | iex
+# Or locally: right-click install_app.ps1 > Run with PowerShell. It asks for admin rights by itself.
+
+$repoRaw = 'https://raw.githubusercontent.com/eloymelo/win-script/main'
+$webDir = Join-Path $env:LOCALAPPDATA 'win-script'
+
+# --- Started with irm | iex: there is no file, so download the script and the list first -------
+$scriptFile = $PSCommandPath
+$fromIex = -not $scriptFile
+if ($fromIex) {
+	Write-Host 'Downloading win-script...' -ForegroundColor Cyan
+	try {
+		[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+		New-Item -ItemType Directory -Force -Path $webDir | Out-Null
+		$client = New-Object Net.WebClient
+		foreach ($file in 'install_app.ps1', 'apps.json') {
+			$client.DownloadFile("$repoRaw/$file", (Join-Path $webDir $file))
+		}
+	} catch {
+		Write-Host "Download failed: $($_.Exception.Message)" -ForegroundColor Red
+		return
+	}
+	$scriptFile = Join-Path $webDir 'install_app.ps1'
+}
 
 # --- Restart as admin, in Windows PowerShell (STA), if needed ----------------------------------
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $isAdmin = (New-Object Security.Principal.WindowsPrincipal $identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $isSta = [Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA'
-if (-not $isAdmin -or -not $isSta -or $PSVersionTable.PSEdition -ne 'Desktop') {
-	$arguments = "-NoProfile -STA -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+if ($fromIex -or -not $isAdmin -or -not $isSta -or $PSVersionTable.PSEdition -ne 'Desktop') {
+	$arguments = "-NoProfile -STA -ExecutionPolicy Bypass -File `"$scriptFile`""
 	try {
 		if ($isAdmin) {
 			Start-Process powershell.exe -ArgumentList $arguments
@@ -16,7 +39,16 @@ if (-not $isAdmin -or -not $isSta -or $PSVersionTable.PSEdition -ne 'Desktop') {
 	} catch {
 		Write-Host 'win-script needs admin rights to install apps.' -ForegroundColor Red
 	}
-	exit
+	# return, not exit: under iex, exit would close the PowerShell window it was typed into.
+	return
+}
+
+# A copy downloaded by the one-liner is replaced on every run.
+$isWebCopy = $PSScriptRoot -eq $webDir
+if ($isWebCopy) {
+	$selectionDir = [Environment]::GetFolderPath('MyDocuments')
+} else {
+	$selectionDir = $PSScriptRoot
 }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
@@ -493,6 +525,11 @@ function Show-AddDialog {
 		if ($index -ge 0) { $apps.Insert($index + 1, $app) } else { $apps.Add($app) }
 		Save-AppList
 		Write-Log "Added $name ($id) to $category in apps.json."
+		if ($isWebCopy) {
+			# This apps.json is re-downloaded next time, so point to the repo.
+			Write-Log 'This copy came from GitHub and is replaced on the next run. To keep the app, add this line to apps.json in the repo:'
+			Write-Log ('  {"category":' + (ConvertTo-JsonText $category) + ',"name":' + (ConvertTo-JsonText $name) + ',"id":' + (ConvertTo-JsonText $id) + '}')
+		}
 		$script:addDialog.DialogResult = $true
 	})
 
@@ -511,7 +548,7 @@ function Save-Selection {
 	$dialog = New-Object Microsoft.Win32.SaveFileDialog
 	$dialog.Filter = 'Selection (*.json)|*.json'
 	$dialog.FileName = 'selection.json'
-	$dialog.InitialDirectory = $PSScriptRoot
+	$dialog.InitialDirectory = $selectionDir
 	if ($dialog.ShowDialog($window)) {
 		$text = "[`n" + (($ids | ForEach-Object { '  ' + (ConvertTo-JsonText $_) }) -join ",`n") + "`n]`n"
 		[IO.File]::WriteAllText($dialog.FileName, $text, (New-Object Text.UTF8Encoding $false))
@@ -522,7 +559,7 @@ function Save-Selection {
 function Import-Selection {
 	$dialog = New-Object Microsoft.Win32.OpenFileDialog
 	$dialog.Filter = 'Selection (*.json)|*.json'
-	$dialog.InitialDirectory = $PSScriptRoot
+	$dialog.InitialDirectory = $selectionDir
 	if (-not $dialog.ShowDialog($window)) { return }
 	try {
 		# Windows PowerShell returns a JSON array as one object; foreach unpacks it.

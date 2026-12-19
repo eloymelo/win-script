@@ -13,6 +13,20 @@ A small Windows app for setting up a fresh Windows install: pick the apps you wa
 
 ## Run it
 
+It needs Windows 10 or 11 with winget (the **App Installer** app from the Microsoft Store, included in Windows 11). Nothing else to install.
+
+### From the web, in one line
+
+Open PowerShell and run:
+
+```powershell
+irm https://raw.githubusercontent.com/eloymelo/win-script/main/install_app.ps1 | iex
+```
+
+It downloads `install_app.ps1` and `apps.json` to `%LOCALAPPDATA%\win-script`, asks for admin rights and opens the window. Those files are downloaded fresh on every run, so apps added with **Add app** there don't last: the log shows the line to add to `apps.json` in the repo. Saved selections go to your Documents folder.
+
+### From a local copy
+
 1. Download the repository (Code → Download ZIP) and unzip it, or `git clone` it.
 2. Right-click `install_app.ps1` and choose **Run with PowerShell**.
 3. Accept the admin prompt. winget needs admin rights for most installers.
@@ -22,8 +36,6 @@ If Windows blocks the script, open PowerShell in the folder and run:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install_app.ps1
 ```
-
-It needs Windows 10 or 11 with winget (the **App Installer** app from the Microsoft Store, included in Windows 11). Nothing else to install.
 
 ## The app list
 
